@@ -1,18 +1,21 @@
 """Path planning on a cost grid: Dijkstra search, then straight lines to drive."""
 import math
-from typing import List, Tuple
+from typing import List, Optional, Sequence, Tuple
+
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from robot.utils.types import Cell
+from robot.utils.geometry import all_cell_centers
+from robot.utils.types import Cell, Point
 
 
 _MOVES = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
 
 
 def grid_graph(cost: np.ndarray):
-    """Sparse 8-connected graph of a cost grid: a move costs its length (cells) times the mean cost of its two cells; infinite-cost cells are left out."""
+    """Sparse 8-connected graph of a cost grid: a move costs its length (cells) times the mean cost of its two cells;
+    infinite-cost cells are left out."""
     flat = np.isfinite(cost).reshape(-1)
     weights = np.where(np.isfinite(cost), cost, 0.0)
     rows, cols, values = [], [], []
@@ -96,6 +99,84 @@ def along(points: np.ndarray, step: float = 0.1) -> np.ndarray:
         n = max(1, int(np.ceil(np.hypot(*(b - a)) / step)))
         out.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
     return np.vstack(out)
+
+
+def route(raw: List[Cell], cost: np.ndarray, grid, step: float = 0.1) -> Tuple[np.ndarray, np.ndarray]:
+    """Straighten a grid path: the cells it crosses, and world points every step (m) to drive (grid gives the cell
+    centers)."""
+    ends = corners(raw, cost)
+    return np.array(line_cells(ends)), along(grid.centers(ends), step)
+
+
+def path_length(points: Sequence[Point]) -> float:
+    """Length (m) of a polyline of world points."""
+    if len(points) < 2:
+        return 0.0
+    return float(np.sum(np.hypot(*np.diff(np.asarray(points), axis=0).T)))
+
+
+def path_cost(cells: np.ndarray, cost: np.ndarray) -> float:
+    """Cost of driving along cells (N, 2): each step's length (cells) times the cost of the cell it enters."""
+    costs = cost[cells[:, 0], cells[:, 1]]
+    return float(np.sum(np.hypot(*np.diff(cells, axis=0).T) * costs[1:]))
+
+
+def still_good(old_points: Sequence[Point], new_cells: np.ndarray, grid, cost: np.ndarray, slack: float) -> bool:
+    """Whether the old path (world points) is passable and costs at most slack times the new one (cells)."""
+    if len(old_points) < 2 or len(new_cells) < 2:
+        return False
+    old = grid.cells_of(old_points)
+    if not grid.inside(old).all() or not np.all(np.isfinite(cost[old[:, 0], old[:, 1]])):
+        return False
+    return path_cost(old, cost) <= slack * path_cost(new_cells, cost)
+
+
+def cheapest_in_window(cost: np.ndarray, cell: Cell, reach: int) -> Cell:
+    """The cheapest cell within reach (cells) of cell, in a square window."""
+    i, j = cell
+    i0, j0 = max(i - reach, 0), max(j - reach, 0)
+    window = cost[i0:i + reach + 1, j0:j + reach + 1]
+    di, dj = np.unravel_index(int(np.argmin(window)), window.shape)
+    return i0 + int(di), j0 + int(dj)
+
+
+def extend_past(target: Cell, search: PathSearch, clearance: np.ndarray, min_clearance: float,
+                max_cells: int) -> Cell:
+    """Extend target up to max_cells further from the search's start, over reachable cells with at least
+    min_clearance (m), so the robot drives through a goal instead of stopping at it."""
+    di, dj = target[0] - search.start[0], target[1] - search.start[1]
+    norm = math.hypot(di, dj)
+    if norm < 1e-6:
+        return target
+    best = target
+    for k in range(1, max_cells + 1):
+        cell = (int(round(target[0] + di / norm * k)), int(round(target[1] + dj / norm * k)))
+        inside = 0 <= cell[0] < search.shape[0] and 0 <= cell[1] < search.shape[1]
+        if not inside or not search.reachable(cell) or clearance[cell] < min_clearance:
+            break
+        best = cell
+    return best
+
+
+def best_in_ring(search: PathSearch, grid, point: Point, ring: Tuple[float, float]) -> Optional[Cell]:
+    """The cheapest reachable cell between ring[0] and ring[1] (m) from point, or None if there is none."""
+    centers = all_cell_centers(search.shape, grid.first, grid.cell_size)
+    gap = np.hypot(centers[..., 0] - point[0], centers[..., 1] - point[1])
+    ok = np.isfinite(search.distance) & (gap >= ring[0]) & (gap <= ring[1])
+    if not ok.any():
+        return None
+    i, j = np.unravel_index(int(np.argmin(np.where(ok, search.distance, np.inf))), ok.shape)
+    return int(i), int(j)
+
+
+def closest_reachable(search: PathSearch, cell: Cell) -> Optional[Cell]:
+    """The reachable cell closest to cell (cheapest to get to among equally close ones), or None."""
+    reachable = np.argwhere(np.isfinite(search.distance))
+    if len(reachable) == 0:
+        return None
+    gap = np.hypot(reachable[:, 0] - cell[0], reachable[:, 1] - cell[1])
+    k = int(np.argmin(gap * 1e3 + search.distance[reachable[:, 0], reachable[:, 1]]))
+    return int(reachable[k, 0]), int(reachable[k, 1])
 
 
 def _line(a: np.ndarray, b: np.ndarray, per_cell: int = 1) -> Tuple[np.ndarray, np.ndarray]:

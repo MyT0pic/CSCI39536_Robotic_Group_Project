@@ -1,5 +1,7 @@
 import math
+
 import numpy as np
+
 from robot.utils.types import Limits
 
 
@@ -12,9 +14,11 @@ def clamp(value: float, limits: Limits) -> float:
         return low
     return value
 
+
 def normalize_angle(angle: float) -> float:
     """Wrap an angle in radians into [-pi, pi), so 179 and -179 degrees end up 2 degrees apart."""
     return (angle + math.pi) % (2 * math.pi) - math.pi
+
 
 def neighborhood(values: np.ndarray, radius: int) -> np.ndarray:
     """Each cell's square window of (2 * radius + 1) ** 2 cells, stacked on a new first axis; nan past the edges."""
@@ -22,6 +26,7 @@ def neighborhood(values: np.ndarray, radius: int) -> np.ndarray:
     padded = np.pad(values.astype(float), radius, constant_values=np.nan)
     span = range(-radius, radius + 1)
     return np.stack([padded[radius + di:radius + di + nx, radius + dj:radius + dj + ny] for di in span for dj in span])
+
 
 def nan_median(stack: np.ndarray) -> np.ndarray:
     """Median over the first axis, skipping nans (nan where all are nan). Much faster than np.nanmedian

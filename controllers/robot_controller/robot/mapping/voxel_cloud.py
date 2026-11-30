@@ -7,27 +7,27 @@ from robot.utils.geometry import voxel_keys
 
 
 class VoxelCloud:
-    """Point cloud with at most one point per voxel_size cube; with ranges, a cube seen again from closer takes the closer point."""
+    """At most one point per voxel_size cube; a cube seen again from closer takes the closer point."""
 
     def __init__(self, voxel_size: float):
         self.voxel_size = voxel_size
-        # Points live in buffers with room to grow (float32: plenty for mm-level map coordinates and half
-        # the memory), so adding a keyframe doesn't copy the whole map every time
+        # growable float32 buffers, so adding a keyframe doesn't copy the whole map
         self._points = np.empty((1024, 3), dtype=np.float32)
         self._ranges = np.empty(1024, dtype=np.float32)
         self._count = 0
         self._keys = np.empty(0, dtype=np.int64)  # sorted keys of the filled cubes ...
         self._rows = np.empty(0, dtype=np.int64)  # ... and the row of points holding each one
-        self.replaced = np.empty(0, dtype=np.int64)  # rows whose point the last add() replaced with a closer one
+        self.replaced = np.empty(0, dtype=np.int64)  # rows the last add() replaced with a closer point
 
     def add(self, points: np.ndarray, ranges: Optional[np.ndarray] = None) -> np.ndarray:
         """Add points (with their sensor ranges); returns the rows of points that filled new cubes."""
         self.replaced = np.empty(0, dtype=np.int64)
         if len(points) == 0:
             return np.empty(0, dtype=np.int64)
-        # One point per cube (the average), and the closest range that saw it
+        # one point per cube (the average), and the closest range that saw it
         keys, inverse, counts = np.unique(voxel_keys(points, self.voxel_size), return_inverse=True, return_counts=True)
-        points = np.column_stack([np.bincount(inverse, weights=points[:, k], minlength=len(keys)) for k in range(3)]) / counts[:, None]
+        sums = [np.bincount(inverse, weights=points[:, k], minlength=len(keys)) for k in range(3)]
+        points = np.column_stack(sums) / counts[:, None]
         closest = np.full(len(keys), np.inf)
         if ranges is not None:
             np.minimum.at(closest, inverse, ranges)
@@ -37,14 +37,14 @@ class VoxelCloud:
         inside = slot < len(self._keys)
         known[inside] = self._keys[slot[inside]] == keys[inside]
 
-        # Cubes already in the cloud: take the new point if it was seen from closer
+        # known cubes: take the new point if seen from closer
         rows = self._rows[slot[known]]
         closer = closest[known] < self._ranges[rows]
         self._points[rows[closer]] = points[known][closer]
         self.replaced = rows[closer]
         self._ranges[rows[closer]] = closest[known][closer]
 
-        # New cubes
+        # new cubes
         start, added = self._count, int((~known).sum())
         self._reserve(start + added)
         self._points[start:start + added] = points[~known]

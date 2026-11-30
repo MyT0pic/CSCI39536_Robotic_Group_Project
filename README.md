@@ -16,13 +16,14 @@ Oscar Pan
 | | Feature | Status |
 |---|---|---|
 | ✅ | Explore the arena on its own | Working |
-| ✅ | Detect and avoid walls and objects(LIMITATION - ORANGE OBJECTS CURRENTLY)  | Working |
+| ✅ | Detect and avoid walls and objects | Working |
 | ✅ | Manual controls  | Working |
 | ✅ | Camera  | Working |
-| 🔜 | Find a victim marker | Next |
+| ✅ | Find victims, stop beside them and report them | Working |
+| ✅ | Get unstuck (back up, forget its own marks, give up and try elsewhere) | Working |
+| ✅ | Human stop override | Working |
 | 🔜 | Deliver supplies | Planned |
 | 🔜 | Pick up rubble and debris | Planned |
-| 🔜 | Human stop override and safe approach distance | Planned |
 
 ## How to run
 
@@ -48,28 +49,50 @@ You need [Webots](https://cyberbotics.com) (version R2025a or newer) and Python 
 3. Choose **File → Open Text File…** and pick `controllers/robot_controller/robot_controller.py`.
 4. Press **Play**.
 
-The robot starts outside the building's main entrance, drives around and turns away from walls. The first run needs an internet connection, because Webots downloads the robot, arena models and YOLO model (it can take a minute or two).
+The robot starts outside the building's main entrance, maps and explores the site, reports the victims it finds, and drives back to where it started. The first run needs an internet connection, because Webots downloads the robot, arena models and YOLO model (it can take a minute or two).
 
 > **Tip:** If Webots asks to save the world when you close or reload it, choose **Don't Save**.
 
 ## How it works
 
-The robot is a Pioneer 3-AT with distance sensors (sonars) on its front. It keeps a simple routine going:
+The robot is a Pioneer 3-AT with a 3D lidar, two near-field lidars tilted at the ground, an IMU, wheel encoders and a front camera. Everything it does is an action, and its state machine (the action runner) runs one at a time; at each plan (about once a second) it starts the first of these, by priority, that has something to do:
 
 ```mermaid
-stateDiagram-v2
-    [*] --> Drive
-    Drive --> Back_up: wall or non-human object ahead
-    Back_up --> Turn: after a moment
-    Turn --> Drive: after a moment
+flowchart LR
+    plan([each plan]) --> V{victim found,<br/>not reported?}
+    V -- yes --> DV[DriveToVictim] --> SV[StopNearVictim:<br/>hold, report]
+    V -- no --> F{frontier worth<br/>the trip?}
+    F -- yes --> DF[DriveToFrontier]
+    F -- no --> DH[DriveHome] --> fin([finished])
 ```
 
-- **Drive:** go straight while the front sensors see nothing close.
-- **Back up:** when a wall or an non-human object is close, reverse briefly to get clear of it.
-- **Turn:** rotate toward whichever side has more room, then drive again.
-- **Manual or Autonomous control:** robot can run on it's own or be controlled by a supervisor using arrow keys or W,A,S,D
+While a driving action runs, recovery can step in: backing up when the robot tips or is stuck. Actions that aren't about driving (a claw picking up a rock, say) plug into the same state machine: a new action with its own priority, using its own hardware the way the driving actions use the navigator.
 
-The code is in [controllers/robot_controller/robot_controller.py](controllers/robot_controller/robot_controller.py), and the arena is in [worlds/building_site.wbt](worlds/building_site.wbt).
+- **Localization:** wheel odometry and the IMU give a first guess; lidar SLAM matches each sweep to the map and corrects it.
+- **Exploring:** the robot drives to frontiers (the edge between mapped and unmapped ground), picking the one that reveals the most for the shortest trip, and plans paths around obstacles on a cost map.
+- **Obstacles:** the local height map finds rocks and rubble every lidar sweep; it writes them straight into the global cost map, which is kept between plans and updated in place (low ones the SLAM grid misses stay after the robot drives on, as do the spots where it got stuck), and when one shows up on the path ahead the robot slows down, stops short of it if it has to, and replans around it.
+- **Recovery:** if it starts to tip it backs off at once. If it gets stuck (not moving, or driving forward without moving), it climbs a recovery ladder: back up and mark the spot (twice), then forget its own marks around it, then give the action up. If it keeps moving but doesn't get closer to where it is going for 12 s, it gives that action up straight away. It never reverses into something tall right behind it.
+- **Victims:** the camera's recognition finds victims; the robot drives to a safe distance, holds, and reports each one. YOLO runs alongside as a cross-check and boxes people on the display.
+- **Manual or autonomous control:** the robot runs on its own, or a supervisor can drive it with the arrow keys or W, A, S, D. After 2 s without a key, autonomy takes over again.
+
+The arena is in [worlds/building_site.wbt](worlds/building_site.wbt).
+
+### Code layout
+
+[controllers/robot_controller/robot_controller.py](controllers/robot_controller/robot_controller.py) sets up the devices and runs the main loop. The rest is in `controllers/robot_controller/robot/`:
+
+| Folder | What's there |
+|---|---|
+| `actions/` | Everything the robot can set out to do, and the state machine that runs it (`runner.py`, the `ActionRunner`): the `Action` base class and failed tries (`base.py`), the driving actions (`navigation.py`: DriveToVictim, StopNearVictim, DriveToFrontier, DriveHome). Each has a priority; a new job is a new action here, added to the runner's list |
+| `control/` | PID controller, wheel drive (`drive.py`), manual keyboard override (`manual.py`) |
+| `sensors/` | Lidar and IMU wrappers |
+| `localization/` | Wheel odometry, scan matching, lidar SLAM |
+| `mapping/` | Global grid map, local height map, voxel point cloud |
+| `navigation/` | The `Navigator`, the driving service the driving actions use (`navigator.py`), cost map (kept between plans and updated in place), path planner, frontier choice, pure pursuit, recovery (`recovery.py`: tipping, being stuck, backing up) |
+| `perception/` | Victim detection, YOLO person check |
+| `utils/` | Shared types (`Pose`, `Point`, ...), robot dimensions, geometry, images, run log, debug ground truth |
+
+Run the unit tests from the repo root with `python -m unittest discover -s tests`.
 
 ## The building site
 
@@ -92,9 +115,8 @@ The arena models a partly collapsed building on a 26 m × 18 m lot. The building
 
 ## Known limitations
 
-- The turns are a fixed length, so the robot doesn't cover the arena systematically.
-- It reverses without checking what is behind it.
-- It can't find victims or deliver anything yet.
+- It can't deliver supplies or pick up debris yet.
+- The SLAM map doesn't clear things that moved away. The cost map does for the rocks and rubble the local height map finds, once the robot looks at the spot again.
 
 
 

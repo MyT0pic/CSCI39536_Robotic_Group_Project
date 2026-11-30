@@ -11,7 +11,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from robot.localization.pose import Pose
+from robot.utils.types import Pose
 from robot.localization.scan_matching import Match, SurfaceMap
 from robot.mapping.voxel_cloud import VoxelCloud
 from robot.utils.geometry import rotation_matrix, transform_points, voxel_downsample
@@ -151,7 +151,8 @@ class LidarSLAM:
                 turned <= math.radians(10.0 + 0.5 * self._failures))
 
     def _trust_relocalization(self, match: Match, guess: Pose) -> bool:
-        """Whether a pose found while lost is trustworthy: every direction constrained, and a better fit the farther it is from odometry."""
+        """Whether a pose found while lost is trustworthy: every direction constrained, and a better fit the farther
+        it is from odometry."""
         if match.fitness < self.relocalize_fitness or match.weak_directions > 0:
             return False
         jump = math.hypot(match.estimate[0] - guess.x, match.estimate[1] - guess.y)
@@ -181,7 +182,8 @@ class LidarSLAM:
         """Try the next few candidate poses; return the best match."""
         if not self._candidates:
             self._candidates = self._search_candidates(self._last_good.theta)
-        sample = level[np.random.default_rng(len(self._candidates)).choice(len(level), min(400, len(level)), replace=False)]
+        rng = np.random.default_rng(len(self._candidates))
+        sample = level[rng.choice(len(level), min(400, len(level)), replace=False)]
         best = Match(estimate=self._as_vector(self._last_good))
         for _ in range(min(self.search_per_sweep, len(self._candidates))):
             match = self._map.match(sample, self._candidates.pop(0), 6, 2.0 * self.match_distance, self.weak_direction)
@@ -225,6 +227,7 @@ class LidarSLAM:
         points = self.map_points().astype("<f4")
         with open(path, "wb") as f:
             f.write(b"ply\nformat binary_little_endian 1.0\n")
-            f.write(f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\nend_header\n".encode())
+            f.write(f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\n"
+                    "end_header\n".encode())
             f.write(points.tobytes())
         return len(points)

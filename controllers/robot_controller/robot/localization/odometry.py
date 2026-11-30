@@ -5,7 +5,7 @@ The gyro's turn rate gives the heading.
 import math
 from typing import Optional, Sequence
 
-from robot.localization.pose import Pose
+from robot.utils.types import Pose
 from robot.utils.numeric import normalize_angle
 
 

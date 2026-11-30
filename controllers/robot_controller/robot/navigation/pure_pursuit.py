@@ -2,7 +2,7 @@
 import math
 from typing import List, Optional, Sequence
 
-from robot.localization.pose import Pose
+from robot.utils.types import Pose
 from robot.utils.numeric import clamp, normalize_angle
 from robot.utils.types import Command, Point
 
@@ -19,11 +19,13 @@ class PurePursuit:
     def __init__(self):
         self.path: List[Point] = []
         self._progress = 0  # index of the path point the robot has got to
+        self._tolerance = self.goal_tolerance  # this path's goal_tolerance
 
-    def set_path(self, points: Sequence[Point]) -> None:
-        """Follow a new path (world x, y)."""
+    def set_path(self, points: Sequence[Point], tolerance: Optional[float] = None) -> None:
+        """Follow a new path (world x, y), done within tolerance (m) of its end (default goal_tolerance)."""
         self.path = [tuple(p) for p in points]
         self._progress = 0
+        self._tolerance = self.goal_tolerance if tolerance is None else tolerance
 
     def remaining(self) -> List[Point]:
         """The part of the path still ahead."""
@@ -35,12 +37,13 @@ class PurePursuit:
         return not self.path
 
     def command(self, pose: Pose, lookahead: Optional[float] = None) -> Command:
-        """(speed m/s, turn rate rad/s) to follow the path from pose, aiming lookahead (m) ahead (default self.lookahead)."""
+        """(speed m/s, turn rate rad/s) to follow the path from pose, aiming lookahead (m) ahead (default
+        self.lookahead)."""
         lookahead = self.lookahead if lookahead is None else lookahead
         if not self.path:
             return 0.0, 0.0
         goal = self.path[-1]
-        if math.hypot(goal[0] - pose.x, goal[1] - pose.y) < self.goal_tolerance:
+        if math.hypot(goal[0] - pose.x, goal[1] - pose.y) < self._tolerance:
             self.path = []
             return 0.0, 0.0
 
@@ -65,7 +68,8 @@ class PurePursuit:
         return speed, turn
 
     def _aim_point(self, pose: Pose, lookahead: float) -> Point:
-        """Where the path leaves the circle of radius lookahead around the robot (interpolated between path points), or its end."""
+        """Where the path leaves the circle of radius lookahead around the robot (interpolated between path points),
+        or its end."""
         for k in range(self._progress, len(self.path) - 1):
             (x0, y0), (x1, y1) = self.path[k], self.path[k + 1]
             if math.hypot(x1 - pose.x, y1 - pose.y) < lookahead:
