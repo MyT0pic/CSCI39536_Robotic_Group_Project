@@ -67,6 +67,11 @@ class PurePursuit:
         turn = clamp(speed * 2.0 * math.sin(angle) / distance, limits)
         return speed, turn
 
+    def angle_to_path(self, pose: Pose, lookahead: float) -> float:
+        """How far where the path leads is from straight ahead (rad, positive to the left)."""
+        x, y = self._aim_point(pose, lookahead)
+        return normalize_angle(math.atan2(y - pose.y, x - pose.x) - pose.theta)
+
     def _aim_point(self, pose: Pose, lookahead: float) -> Point:
         """Where the path leaves the circle of radius lookahead around the robot (interpolated between path points),
         or its end."""

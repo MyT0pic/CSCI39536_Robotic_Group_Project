@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot map</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <canvas id="map" aria-label="Map of the area"></canvas>
+  <button id="recenter" hidden>center</button>
+</main>
+<aside>
+  <h1 id="status">Waiting for the robot</h1>
+  <p id="numbers"></p>
+  <img id="camera" alt="Robot's camera" hidden>
+  <section id="found"></section>
+  <h2>On the map</h2>
+  <div id="layers">
+    <label>
+      <img class="swatch" src="assets/lidar.svg" alt="">
+      <span>Lidar</span>
+      <input type="checkbox" name="lidar" checked>
+    </label>
+    <label>
+      <img class="swatch" src="assets/frontiers.svg" alt="">
+      <span>Frontiers</span>
+      <input type="checkbox" name="frontiers" checked>
+    </label>
+    <label>
+      <img class="swatch" src="assets/plan.svg" alt="">
+      <span>goal and planned route</span>
+      <input type="checkbox" name="plan" checked>
+    </label>
+    <label>
+      <img class="swatch" src="assets/trail.svg" alt="">
+      <span>robot path</span>
+      <input type="checkbox" name="trail" checked>
+    </label>
+  </div>
+  <ul id="legend">
+    <li><i class="wall"></i><span>Wall</span></li>
+    <li><i class="rubble"></i><span>Rubble</span></li>
+    <li><i class="explored"></i><span>Explored</span></li>
+    <li><i class="unexplored"></i><span>Not explored</span></li>
+  </ul>
+</aside>
+<script src="script.js"></script>
+</body>
+</html>

@@ -20,8 +20,9 @@ Oscar Pan
 | ✅ | Manual controls  | Working |
 | ✅ | Camera  | Working |
 | ✅ | Find victims, stop beside them and report them | Working |
+| ✅ | Detect hazards (fire, water, oil, chemical and acid spills) | Working |
 | ✅ | Get unstuck (back up, forget its own marks, give up and try elsewhere) | Working |
-| ✅ | Human stop override | Working |
+| ✅ | Live view of what the robot sees and planner and map | Working |
 | 🔜 | Deliver supplies | Planned |
 | 🔜 | Pick up rubble and debris | Planned |
 
@@ -61,7 +62,9 @@ The robot is a Pioneer 3-AT with a 3D lidar, two near-field lidars tilted at the
 flowchart LR
     plan([each plan]) --> V{victim found,<br/>not reported?}
     V -- yes --> DV[DriveToVictim] --> SV[StopNearVictim:<br/>hold, report]
-    V -- no --> F{frontier worth<br/>the trip?}
+    V -- no --> H{fire seen from<br/>one side only?}
+    H -- yes --> DFi[DriveToFire] --> L[LookAtFire]
+    H -- no --> F{frontier worth<br/>the trip?}
     F -- yes --> DF[DriveToFrontier]
     F -- no --> DH[DriveHome] --> fin([finished])
 ```
@@ -73,7 +76,12 @@ While a driving action runs, recovery can step in: backing up when the robot tip
 - **Obstacles:** the local height map finds rocks and rubble every lidar sweep; it writes them straight into the global cost map, which is kept between plans and updated in place (low ones the SLAM grid misses stay after the robot drives on, as do the spots where it got stuck), and when one shows up on the path ahead the robot slows down, stops short of it if it has to, and replans around it.
 - **Recovery:** if it starts to tip it backs off at once. If it gets stuck (not moving, or driving forward without moving), it climbs a recovery ladder: back up and mark the spot (twice), then forget its own marks around it, then give the action up. If it keeps moving but doesn't get closer to where it is going for 12 s, it gives that action up straight away. It never reverses into something tall right behind it.
 - **Victims:** the camera's recognition finds victims; the robot drives to a safe distance, holds, and reports each one. YOLO runs alongside as a cross-check and boxes people on the display.
+- **Hazards:** the camera detects fire and the four kinds of spill apart by color.
 - **Manual or autonomous control:** the robot runs on its own, or a supervisor can drive it with the arrow keys or W, A, S, D. After 2 s without a key, autonomy takes over again.
+
+### Watching the robot
+
+A web page opens in your browser when the simulation starts `http://localhost:8765`
 
 The arena is in [worlds/building_site.wbt](worlds/building_site.wbt).
 
@@ -83,16 +91,15 @@ The arena is in [worlds/building_site.wbt](worlds/building_site.wbt).
 
 | Folder | What's there |
 |---|---|
-| `actions/` | Everything the robot can set out to do, and the state machine that runs it (`runner.py`, the `ActionRunner`): the `Action` base class and failed tries (`base.py`), the driving actions (`navigation.py`: DriveToVictim, StopNearVictim, DriveToFrontier, DriveHome). Each has a priority; a new job is a new action here, added to the runner's list |
+| `actions/` | Everything the robot can set out to do, and the state machine that runs it (`runner.py`, the `ActionRunner`): the `Action` base class and failed tries (`base.py`), the driving actions (`navigation.py`: DriveToVictim, StopNearVictim, DriveToFrontier, DriveHome), looking at fires (`hazards.py`: DriveToFire, LookAtFire). Each has a priority; a new job is a new action here, added to the runner's list |
 | `control/` | PID controller, wheel drive (`drive.py`), manual keyboard override (`manual.py`) |
 | `sensors/` | Lidar and IMU wrappers |
 | `localization/` | Wheel odometry, scan matching, lidar SLAM |
 | `mapping/` | Global grid map, local height map, voxel point cloud |
 | `navigation/` | The `Navigator`, the driving service the driving actions use (`navigator.py`), cost map (kept between plans and updated in place), path planner, frontier choice, pure pursuit, recovery (`recovery.py`: tipping, being stuck, backing up) |
-| `perception/` | Victim detection, YOLO person check |
-| `utils/` | Shared types (`Pose`, `Point`, ...), robot dimensions, geometry, images, run log, debug ground truth |
-
-Run the unit tests from the repo root with `python -m unittest discover -s tests`.
+| `perception/` | Victim detection, YOLO person check, hazard detection (`hazards.py`) |
+| `visualization/` | The live view: the page (`index.html`, `style.css`, `script.js`, icons in `assets/`) and the server that gives it the robot's data (`visualize.py`) |
+| `utils/` | Shared types (`Pose`, `Point`, ...), robot dimensions, geometry, run log, debug ground truth |
 
 ## The building site
 
@@ -110,14 +117,12 @@ The arena models a partly collapsed building on a 26 m × 18 m lot. The building
 
 - **Uneven ground:** rolling bumps everywhere (up to about 60 cm outside, 40 cm inside), plus rubble heaps up to about 1 m.
 - **Falling debris:** two pieces are still attached to walls: a ceiling slab hanging off the corridor wall, and a cracked chunk of brick wall over the doorway to the collapsed zone. When the robot comes within 4 m, the piece shakes for about a second, then breaks loose and falls into the robot's path. Everything else is static, which keeps the physics light.
-- **Spills, water and fire** The robot will need to identify hazards and avoid them.
+- **Spills, water and fire:** the robot identifies these hazards and avoids them.
 - **Victims** are human models standing upright.
 
 ## Known limitations
-
 - It can't deliver supplies or pick up debris yet.
 - The SLAM map doesn't clear things that moved away. The cost map does for the rocks and rubble the local height map finds, once the robot looks at the spot again.
-
 
 
 ## What we learned from testing
@@ -140,4 +145,4 @@ Our first runs showed us three problems, and each one changed the design:
 </details>
 
 ## How we used AI
-We used Claude Code to help set up Webots and debug errors.
+We used Claude Code to help set up Webots, debug errors and assist in coding and testing systems.

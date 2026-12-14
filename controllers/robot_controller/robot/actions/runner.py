@@ -9,6 +9,7 @@ from typing import Callable, List, Optional
 import numpy as np
 
 from robot.actions.base import Action, FailedActions
+from robot.actions.hazards import DriveToFire
 from robot.actions.navigation import DriveHome, DriveToFrontier, DriveToVictim
 from robot.navigation.navigator import Navigator
 from robot.navigation.recovery import FINISH, GIVE_UP, Step
@@ -18,13 +19,15 @@ from robot.utils.types import Cell, Command, Point, Pose
 class ActionRunner:
     replan_every = 1.0         # s between plans
 
-    def __init__(self, victims=None):
-        """victims: the VictimDetector, or None."""
+    def __init__(self, victims=None, hazards=None):
+        """victims: the VictimDetector, or None. hazards: the HazardDetector, or None."""
         self.failed = FailedActions()          # targets that failed
         self.nav = Navigator(self.failed)      # driving
         self.victims = victims
+        self.hazards = hazards
         # Everything the robot can do, by priority
-        self.actions = sorted((DriveToVictim, DriveToFrontier, DriveHome), key=lambda action: action.priority)
+        self.actions = sorted((DriveToVictim, DriveToFire, DriveToFrontier, DriveHome),
+                              key=lambda action: action.priority)
 
         self.current: Optional[Action] = None  # the running action
         self.finished = False

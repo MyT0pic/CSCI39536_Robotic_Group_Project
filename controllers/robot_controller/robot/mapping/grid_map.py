@@ -4,14 +4,13 @@ A cell is BLOCKED when something stands between step_height and clearance above 
 too steep. The cloud only grows, so each build places only the new points.
 """
 import math
-from typing import Iterable, Optional
 
 import numpy as np
 from scipy import ndimage
 
 from robot.utils.geometry import cell_centers
 from robot.utils.numeric import nan_median, neighborhood
-from robot.utils.types import Cell, Point
+from robot.utils.types import Cell
 
 
 class GridMap:
@@ -190,22 +189,3 @@ class GridMap:
     def inside(self, cells: np.ndarray) -> np.ndarray:
         """Which cells (N, 2) are on the grid."""
         return (cells[:, 0] >= 0) & (cells[:, 0] < self._shape[0]) & (cells[:, 1] >= 0) & (cells[:, 1] < self._shape[1])
-
-    def image(self, path_points: Optional[Iterable[Point]] = None,
-              marks: Optional[Iterable[Point]] = None, pixels_per_cell: int = 3,
-              structure_height: float = 1.1) -> np.ndarray:
-        """The grid as an image: grey unknown, white free, black walls (structure_height or taller), brown other
-        blocked cells, path in blue, marks in red."""
-        colors = np.array([[150, 150, 150], [255, 255, 255], [20, 20, 20]], dtype=np.uint8)
-        image = colors[self.state]                                   # (nx, ny, 3)
-        with np.errstate(invalid="ignore"):
-            low = (self.state == self.BLOCKED) & ~(self.top >= structure_height)
-        image[low] = (150, 90, 40)
-        for points, color in ((path_points, (30, 110, 255)), (marks, (230, 40, 40))):
-            points = list(points or [])
-            if points:
-                cells = self.cells_of(points)
-                cells = cells[self.inside(cells)]
-                image[cells[:, 0], cells[:, 1]] = color
-        image = np.flip(image.transpose(1, 0, 2), axis=0)             # rows = y, north at the top
-        return np.repeat(np.repeat(image, pixels_per_cell, axis=0), pixels_per_cell, axis=1)

@@ -1,10 +1,8 @@
-"""Run output: the log file next to the Webots console, the saved maps, and the status and summary lines."""
+"""Run output: the log file next to the Webots console, and the status and summary lines."""
 import datetime
 import math
 import os
 import sys
-
-from robot.utils.image import save_png, save_top_view
 
 
 class _Tee:
@@ -29,20 +27,8 @@ def start_log(folder: str):
     return log_file
 
 
-def save_maps(folder: str, slam, nav, final: bool = False) -> None:
-    """Save slam_map.ply and slam_grid.png to folder, and slam_map_top.png when final."""
-    os.makedirs(folder, exist_ok=True)
-    slam.save_map(os.path.join(folder, "slam_map.ply"))
-    marks = [tuple(p) for p in nav.costmap.obstacle_points()]
-    save_png(os.path.join(folder, "slam_grid.png"), nav.grid.image(path_points=nav.visited, marks=marks))
-    if final:
-        save_top_view(os.path.join(folder, "slam_map_top.png"), slam.map_points())
-    print(f"[SLAM] Saved maps: {len(slam.map_points())} points, {len(slam.keyframes)} keyframes"
-          + (f" -> {os.path.abspath(folder)}" if final else ""))
-
-
-def print_status(runner, pose, odometry, slam, detector, yolo) -> None:
-    """The periodic status lines: navigation, pose, SLAM and victims."""
+def print_status(runner, pose, odometry, slam, detector, yolo, hazards) -> None:
+    """The periodic status lines: navigation, pose, SLAM, victims and hazards."""
     nav = runner.nav
     costmap, recovery = nav.costmap, nav.recovery
     goal = f"({runner.goal[0]:.1f}, {runner.goal[1]:.1f})" if runner.goal else "none"
@@ -64,10 +50,14 @@ def print_status(runner, pose, odometry, slam, detector, yolo) -> None:
     reported = sum(v.reported for v in detector.victims)
     print(f"  victims seen={len(detector.victims)} reported={reported} in_view={detector.in_view} "
           f"yolo={yolo.hits}/{yolo.checks}")
+    found = ", ".join(f"{h.kind} {h.number}" for h in hazards.hazards) or "none"
+    print(f"  hazards found=({found}) in_view=({', '.join(sorted(hazards.in_view)) or 'none'})")
 
 
-def print_summary(finished_at: float, pose, runner, detector, yolo, expected_victims: int, truth_error) -> None:
-    """The end-of-run summary: victims reported, how far off each estimate was, and where the robot stopped."""
+def print_summary(finished_at: float, pose, runner, detector, yolo, expected_victims: int, truth_error, hazards,
+                  hazard_error) -> None:
+    """The end-of-run summary: victims reported and hazards found, how far off each estimate was, and where the robot
+    stopped."""
     reported = sum(v.reported for v in detector.victims)
     print(f"[SUMMARY] t={finished_at:.1f} s, victims reported {reported} of {expected_victims}, "
           f"seen {len(detector.victims)}, YOLO agreed {yolo.hits}/{yolo.checks}, "
@@ -75,6 +65,8 @@ def print_summary(finished_at: float, pose, runner, detector, yolo, expected_vic
     for v in detector.victims:
         print(f"[SUMMARY] victim {v.number}: ({v.x:.2f}, {v.y:.2f}){truth_error(v)} "
               f"{'reached' if v.reported else 'seen, not reached'}")
+    for h in hazards.hazards:
+        print(f"[SUMMARY] hazard {h.number}: {h.kind} at ({h.x:.2f}, {h.y:.2f}), {h.area:.1f} m^2 seen{hazard_error(h)}")
 
     if runner.nav.home is not None and math.dist((pose.x, pose.y), runner.nav.home) < 0.5:
         print(f"[DONE] Back home and finished exploring at {finished_at:.1f} s; pausing the simulation.")

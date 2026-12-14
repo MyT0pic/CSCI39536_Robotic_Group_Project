@@ -59,7 +59,7 @@ class LidarSLAM:
         self.relocalizations = 0  # times SLAM was lost and found its pose again
 
         self._map = SurfaceMap(self.map_voxel, self.normal_neighbors)  # coarse map for matching
-        self._detail_map = VoxelCloud(self.detail_voxel)           # detailed 3D map: saved, and planned on
+        self._detail_map = VoxelCloud(self.detail_voxel)           # detailed 3D map: planned on
         self._last_good = Pose()
         self._failures = 0
         self._settling = 0
@@ -214,20 +214,6 @@ class LidarSLAM:
         self._detail_map.add(np.vstack([world, transform_points(extra, rotation, where)]),
                              np.concatenate([ranges, np.hypot(extra[:, 0], extra[:, 1])]))
 
-    def map_points(self) -> np.ndarray:
-        """The detailed map, (N, 3), one point per detail_voxel cube."""
-        return self._detail_map.points
-
     def nav_points(self) -> np.ndarray:
         """The detailed map with the closest distance each point was seen from, (N, 4), for the grid map."""
         return np.column_stack([self._detail_map.points, self._detail_map.ranges])
-
-    def save_map(self, path: str) -> int:
-        """Write the detailed map as a binary .ply file; returns the number of points."""
-        points = self.map_points().astype("<f4")
-        with open(path, "wb") as f:
-            f.write(b"ply\nformat binary_little_endian 1.0\n")
-            f.write(f"element vertex {len(points)}\nproperty float x\nproperty float y\nproperty float z\n"
-                    "end_header\n".encode())
-            f.write(points.tobytes())
-        return len(points)

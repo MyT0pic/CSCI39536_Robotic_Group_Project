@@ -6,7 +6,6 @@ worlds/.*.jpg
 worlds/.*.wbproj
 
 # SLAM output
-maps/
 *.wbt.bak
 
 logs/

@@ -33,15 +33,22 @@ class Lidar:
         self.mount = pose[:3, 3]      # where it sits on the robot (m)
         self.min_range = self.device.getMinRange()
         self.max_range = self.device.getMaxRange()
-        self._last_scan_time = 0.0  # the first sweep is ready one period after the start
+        self._last_sample = None  # some of the last sweep's distances
 
     def has_new_scan(self) -> bool:
-        """True once per sweep period."""
-        now = self.robot.getTime()
-        if now - self._last_scan_time >= self.period / 1000 - 1e-6:
-            self._last_scan_time = now
-            return True
-        return False
+        """True on the step a sweep comes in. (Counting periods instead can read each one a few steps late, when the
+        robot has already turned away from where it was taken.) Noise makes every sweep different."""
+        sample = np.array(self._sample())
+        new = self._last_sample is None or not np.array_equal(sample, self._last_sample, equal_nan=True)
+        self._last_sample = sample
+        return new and bool(np.isfinite(sample).any())
+
+    def _sample(self) -> np.ndarray:
+        """Every 50th distance of the latest sweep."""
+        n = self.device.getNumberOfPoints()
+        if wb is not None:
+            return np.ctypeslib.as_array(wb.wb_lidar_get_range_image(self.device._tag), shape=(n,))[::50]
+        return np.array(self.device.getRangeImage()[::50])
 
     def points(self) -> np.ndarray:
         """Latest sweep as (N, 3) points in the robot's frame, misses and out-of-range beams removed."""

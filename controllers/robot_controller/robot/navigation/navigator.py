@@ -20,8 +20,10 @@ from robot.navigation.frontiers import FrontierSelector
 from robot.navigation.planner import PathSearch, route, still_good
 from robot.navigation.pure_pursuit import PurePursuit
 from robot.navigation.recovery import Recovery, Step
-from robot.utils.body import HALF_LENGTH
+from robot.perception.hazards import FIRE
+from robot.utils.body import HALF_LENGTH, HALF_WIDTH
 from robot.utils.geometry import to_robot
+from robot.utils.numeric import normalize_angle
 from robot.utils.types import Cell, Command, Point, Pose
 
 
@@ -35,6 +37,11 @@ class Navigator:
     obstacle_look = 1.2        # watch this much path ahead for obstacles ...
     obstacle_width = 0.27      # ... this close to it (half the body width) ...
     obstacle_stop = 0.45       # ... and stop this far before one
+    hazard_gap = 0.25          # keep the body this far from a hazard while driving (its edge is only known to ~0.1) ...
+    hazard_look = 0.8          # ... looking this far ahead (s)
+    hazard_speed = 0.25        # m/s at most when steering clear of one ...
+    hazard_steering = (0.0, 0.3, 0.6, 0.9, 1.2)  # ... by turning this much more or less (rad/s)
+    hazard_turn = 0.5          # none of those keeps clear: turn on the spot, at least this fast (rad/s)
     trail_spacing = 0.1        # trail point spacing
 
     def __init__(self, failed=None):
@@ -51,6 +58,7 @@ class Navigator:
         self.obstacle_replans = 0
         self._last_plan = -math.inf
         self._speed = 0.0
+        self._turning = 0.0        # which way it turns on the spot to get clear of a hazard (1 left, -1 right, 0 not)
 
     @property
     def path(self) -> List[Point]:
@@ -61,6 +69,17 @@ class Navigator:
         """Add a lidar sweep (robot frame, leveled) to the height map and cost map."""
         self.height_map.update(pose, points)
         self.costmap.update_from_height_map(self.height_map, time)
+
+    def add_hazards(self, hazards) -> None:
+        """Keep off these hazards (HazardDetector.hazards) from now on."""
+        margins = {}
+        for hazard in hazards:
+            margin = self.costmap.fire_margin if hazard.kind == FIRE else self.costmap.spill_margin
+            for cell, point in zip(sorted(hazard.cells), hazard.points.tolist()):
+                wide = max(margin, self.costmap.unseen_margin) if cell in hazard.unseen else margin
+                margins[tuple(point)] = max(margins.get(tuple(point), 0.0), wide)  # (a fire can burn on a spill)
+        for margin in set(margins.values()):
+            self.costmap.add_hazards([p for p, m in margins.items() if m == margin], margin)
 
     def remember(self, pose: Pose) -> None:
         """Record home (the first time) and the trail."""
@@ -86,7 +105,7 @@ class Navigator:
         if not self.grid.inside(np.array([start]))[0]:
             return None, None
         # let the robot drive out of a tight spot (e.g. right after backing up)
-        self.plan_cost = self.costmap.escape_cost(start, self.costmap.robot_radius + 0.1)
+        self.plan_cost = self.costmap.escape_cost(start, self.costmap.robot_radius + 0.1, home=self.home)
         search = PathSearch(self.plan_cost, start)
         boxed, step = self.recovery.boxed_in(time, pose, int(np.isfinite(search.distance).sum()))
         return (None if boxed else search), step
@@ -141,7 +160,12 @@ class Navigator:
         room = self._room(pose)
         lookahead = self.min_lookahead + room * (self.pursuit.lookahead - self.min_lookahead)
         speed, turn = self.pursuit.command(pose, lookahead)
-        return self._remember_speed((speed * max(room, self.slow_factor) * self._obstacle_slowdown(pose), turn)), step
+        speed *= max(room, self.slow_factor) * self._obstacle_slowdown(pose)
+        if self._drives_onto_hazard(pose, speed, turn):
+            speed, turn = self._steer_clear(pose, speed, turn, lookahead)  # the path keeps clear, a wide turn onto it may not
+        else:
+            self._turning = 0.0
+        return self._remember_speed((speed, turn)), step
 
     def hold(self) -> Command:
         """Stand still."""
@@ -150,6 +174,53 @@ class Navigator:
     def _remember_speed(self, command: Command) -> Command:
         self._speed = command[0]
         return command
+
+    def _steer_clear(self, pose: Pose, speed: float, turn: float, lookahead: float) -> Command:
+        """The command closest to this one that keeps off the hazards: slowly past them, else a turn on the spot."""
+        speed = min(speed, self.hazard_speed)
+        for change in self.hazard_steering:
+            for other in (turn + change, turn - change):
+                if abs(other) <= self.pursuit.max_turn_rate and not self._drives_onto_hazard(pose, speed, other):
+                    self._turning = 0.0
+                    return speed, other
+        if self._turning == 0.0:
+            self._turning = self._clear_side(pose, lookahead)  # stick to it, not back and forth
+        return 0.0, self._turning * max(abs(turn), self.hazard_turn)
+
+    def _clear_side(self, pose: Pose, lookahead: float) -> float:
+        """Which way (1 left, -1 right) to turn to where it can drive off, as near to where the path leads as it can."""
+        toward = self.pursuit.angle_to_path(pose, lookahead)
+        for off in np.arange(0.0, math.pi, 0.15):
+            for angle in sorted((normalize_angle(toward + off), normalize_angle(toward - off)), key=abs):
+                if not self._drives_onto_hazard(Pose(pose.x, pose.y, pose.theta + angle), self.hazard_speed, 0.0):
+                    return math.copysign(1.0, angle)
+        return math.copysign(1.0, toward)
+
+    def _drives_onto_hazard(self, pose: Pose, speed: float, turn: float) -> bool:
+        """Whether this command soon brings the body within hazard_gap of a hazard, and closer than it is now."""
+        hazards = self.costmap.hazard_points()
+        if speed <= 0.0 or len(hazards) == 0:
+            return False
+        hazards = hazards[np.hypot(hazards[:, 0] - pose.x, hazards[:, 1] - pose.y) < 1.5]
+        if len(hazards) == 0:
+            return False
+
+        def gap(x, y, theta):
+            """From the body to the nearest hazard point (m)."""
+            p = np.abs(to_robot(Pose(x, y, theta), hazards)) - (HALF_LENGTH, HALF_WIDTH)
+            return float(np.hypot(*np.maximum(p, 0.0).T).min())
+
+        # closer where the only way home squeezes past one
+        keep = float(np.clip(self.costmap.way_out_gap - HALF_WIDTH - 0.05, 0.05, self.hazard_gap))
+        now = gap(pose.x, pose.y, pose.theta)
+        x, y, theta, dt = pose.x, pose.y, pose.theta, 0.1
+        for _ in range(int(round(self.hazard_look / dt))):
+            theta += turn * dt
+            x, y = x + speed * math.cos(theta) * dt, y + speed * math.sin(theta) * dt
+            if (ahead := gap(x, y, theta)) < keep and ahead <= now:
+                # (already over one, every way looks equally close: go by the path, which leads out)
+                return now > 0.0
+        return False
 
     def _room(self, pose: Pose) -> float:
         """Room around the robot: 0 (tight) to 1 (open)."""
@@ -163,11 +234,13 @@ class Navigator:
         return float(np.clip(f, 0.0, 1.0))
 
     def _obstacle_ahead(self, pose: Pose) -> Optional[float]:
-        """Distance along the path (m) to the first obstacle in front of the robot, or None."""
+        """Distance along the path (m) to the first obstacle or hazard in front of the robot, or None."""
         rest = self.pursuit.remaining()
         if len(rest) < 2:
             return None
         obstacles = self.height_map.obstacles()
+        if not self.costmap.in_hazard(pose.x, pose.y):  # (standing in one, the path leads out of it)
+            obstacles = np.vstack([obstacles, self.costmap.hazard_points()])
         if len(obstacles) == 0:
             return None
         obstacles = obstacles[to_robot(pose, obstacles)[:, 0] > HALF_LENGTH - 0.05]  # in front of the body only

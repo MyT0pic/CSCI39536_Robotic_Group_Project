@@ -7,6 +7,7 @@ Layers:
 - tall: what the height map sees tall_height or higher right now
 - trail: where the robot has driven, and where it stands (always free)
 - keep-out: people
+- hazard: ground on or close to fire and spills; kept for good
 
 Costs:
 - inf within robot_radius of a blocked cell
@@ -15,6 +16,8 @@ Costs:
 - tight_trail_cost (not inf) for driven cells near an obstacle
 - outside_cost extra outside the preferred area
 - inf within keep_out_radius of a person
+- near_hazard_cost extra up to hazard_fade past a hazard's margin
+- inf on and around hazards, even where the robot has driven; when it stands in one, escape_cost() lets it out
 
 refresh() recomputes only around the cells that changed.
 """
@@ -25,6 +28,7 @@ import numpy as np
 from scipy import ndimage
 
 from robot.mapping.grid_map import GridMap
+from robot.navigation.planner import PathSearch
 from robot.utils.body import CORNER, HALF_WIDTH
 from robot.utils.geometry import all_cell_centers, cell_centers
 from robot.utils.types import Cell, Point
@@ -45,6 +49,15 @@ class CostMap:
     outside_cost = 4.0         # extra outside the preferred area ...
     preferred_area = None      # ... (x min, x max, y min, y max), e.g. the building
     keep_out_radius = 0.9      # stay this far from a person (about 0.4 m gap)
+    spill_margin = 0.55        # keep the robot's center this far from a spill (its corners reach 0.37, and its
+                               # position can be 0.15 off) ...
+    unseen_margin = 0.8        # ... more where a spill's edge hasn't been seen: it may go on there ...
+    fire_margin = 0.7          # ... and from a fire
+    hazard_fade = 0.3          # extra cost this far past the margin, to pass wider where there's room
+    near_hazard_cost = 10.0
+    hazard_escape_cost = 200.0  # a margin cell on the way out, when the robot stands in one ...
+    hazard_touch_cost = 5000.0  # ... and one where its body would be over the hazard itself
+    min_way_out = 200          # cells: the way out leads to at least this much free ground
     tall_height = GridMap.step_height  # taller: only while in the height map's window; lower: kept
     clear_weight = 2.0         # ground weight needed before plain ground clears a rock
     mark_lifetime = math.inf   # s a bumped spot lasts
@@ -62,6 +75,11 @@ class CostMap:
         self._trail = np.zeros((0, 0), dtype=bool)
         self._here = np.zeros((0, 0), dtype=bool)          # where the robot stands now
         self._zone = np.zeros((0, 0), dtype=bool)          # keep-out
+        self._hazard = np.zeros((0, 0), dtype=bool)        # on or too close to a hazard
+        self._near_hazard = np.zeros((0, 0), dtype=bool)   # within hazard_fade of that
+        self._hazard_cells = {}                            # painted so far: world cell center -> margin (m)
+        self._repaint_hazards = False                      # a margin got smaller
+        self.way_out_gap = math.inf                        # m: how close the way opened by escape_cost() gets to one
         self._state = np.zeros((0, 0), dtype=np.uint8)
         self._clearance = np.zeros((0, 0))
         self._cost = np.zeros((0, 0))
@@ -86,9 +104,11 @@ class CostMap:
         """Cost per cell, inf where the robot can't go, on the SLAM grid's layout."""
         return self._view(self._cost, np.inf)
 
-    def escape_cost(self, cell: Cell, radius: float, cost: float = 50.0) -> np.ndarray:
+    def escape_cost(self, cell: Cell, radius: float, cost: float = 50.0, home: Optional[Point] = None) -> np.ndarray:
         """cost, with non-obstacle cells near cell costing cost instead of inf, so the robot can drive out of a
-        tight spot."""
+        tight spot. Hazards stay closed, but for one way: with cell in a hazard (or too close to one) the shortest way
+        out, on the side home is on if it can be reached; with hazards between it and home, a way between them that
+        keeps the body off them."""
         out = self.cost.copy()
         state = self.state
         i, j = cell
@@ -97,7 +117,68 @@ class CostMap:
         lo_j, hi_j = max(j - r, 0), min(j + r + 1, out.shape[1])
         window = out[lo_i:hi_i, lo_j:hi_j]
         window[np.isinf(window) & (state[lo_i:hi_i, lo_j:hi_j] != GridMap.BLOCKED)] = cost
+        self.way_out_gap = math.inf
+        hazard = self._view(self._hazard, False)
+        if not hazard.any():
+            return out
+        opened, out = out, np.where(hazard, np.inf, out)
+        regions, _ = ndimage.label(np.isfinite(out), structure=np.ones((3, 3)))
+        inside = hazard[i, j]
+        if not inside and (home is None or (regions[self._near_cells(home)] == regions[i, j]).any()):
+            return out
+        away = np.ones(hazard.shape, dtype=bool)
+        cells = self.grid.cells_of(self.hazard_points())
+        cells = cells[self.grid.inside(cells)]
+        away[cells[:, 0], cells[:, 1]] = False
+        away = ndimage.distance_transform_edt(away) * self.cell_size  # m to the nearest hazard itself
+        # as far from it as there's room for
+        leaving = self.hazard_escape_cost * (1.0 + 10.0 * np.clip(self.spill_margin - away, 0.0, None))
+        leaving[away < self.robot_radius] = self.hazard_touch_cost if inside else np.inf
+        people = self._view(self._zone, False)
+        through = np.where(hazard & ~people & (self.clearance >= self.robot_radius), leaving, opened)
+        way = self._way_out(cell, through, regions, home, only_home=not inside)
+        for x, y in way:
+            if np.isinf(out[x, y]):
+                out[x, y] = through[x, y]
+                self.way_out_gap = min(self.way_out_gap, away[x, y])
         return out
+
+    def _way_out(self, cell: Cell, cost: np.ndarray, regions: np.ndarray, home: Optional[Point],
+                 only_home: bool) -> List[Cell]:
+        """The cheapest path over cost from cell to free ground (regions: its connected parts), connected to home if
+        there is any such (not a pocket behind the hazard), else (unless only_home) big enough to be worth it. Empty if
+        none."""
+        roomy = np.bincount(regions.reshape(-1)) >= self.min_way_out
+        roomy[0] = False
+        near = regions[self._near_cells(home)] if home is not None else np.zeros(0, dtype=int)
+        near = near[near > 0]
+        if len(near) or only_home:
+            roomy[:] = False
+            roomy[near] = True
+        search = PathSearch(cost, cell)
+        distance = np.where(roomy[regions], search.distance, np.inf)
+        end = np.unravel_index(int(np.argmin(distance)), distance.shape)
+        return search.path_to((int(end[0]), int(end[1]))) if np.isfinite(distance[end]) else []
+
+    def _near_cells(self, point: Point, radius: float = 0.5):
+        """A slice of the SLAM grid's layout, the cells within radius (m) of point (a square)."""
+        i, j = self.grid.cell_of(*point)
+        r = int(np.ceil(radius / self.cell_size))
+        return slice(max(i - r, 0), max(i + r + 1, 0)), slice(max(j - r, 0), max(j + r + 1, 0))
+
+    def in_hazard(self, x: float, y: float) -> bool:
+        """Whether (x, y) is on a hazard or too close to one."""
+        i, j = self._cells([(x, y)])[0] - self._first
+        return bool(0 <= i < self._hazard.shape[0] and 0 <= j < self._hazard.shape[1] and self._hazard[i, j])
+
+    @property
+    def near_hazard(self) -> np.ndarray:
+        """Cells on a hazard, too close to one or within hazard_fade of that, on the SLAM grid's layout."""
+        return self._view(self._near_hazard, False)
+
+    def hazard_points(self) -> np.ndarray:
+        """World (x, y) of the hazards themselves, without the margin."""
+        return np.array(list(self._hazard_cells), dtype=float).reshape(-1, 2)
 
     def obstacle_points(self, rocks: bool = True, bumped: bool = True, tall: bool = True) -> np.ndarray:
         """World (x, y) of the rock, bumped and tall cells asked for."""
@@ -185,6 +266,29 @@ class CostMap:
         self._paint("_zone", points, self.keep_out_radius, True)
         self._keep_out = points
 
+    def add_hazards(self, points: Iterable[Point], margin: float) -> None:
+        """Keep the robot's center margin (m) from these points for good. Added again with a smaller margin, they get
+        that one at the next refresh()."""
+        points = [tuple(round(float(v), 3) for v in p) for p in points]
+        new = [p for p in points if self._hazard_cells.get(p, 0.0) < margin]
+        smaller = [p for p in points if self._hazard_cells.get(p, 0.0) > margin]
+        self._repaint_hazards |= bool(smaller)
+        self._hazard_cells.update((p, margin) for p in smaller)
+        if new:
+            self._paint("_hazard", new, margin, True)
+            self._paint("_near_hazard", new, margin + self.hazard_fade, True)
+            self._hazard_cells.update((p, margin) for p in new)
+
+    def _paint_hazards_again(self) -> None:
+        """Redo the hazard layers with the margins as they are now."""
+        self._repaint_hazards = False
+        self._touch(self._box_of(np.argwhere(self._near_hazard)))
+        self._hazard[:] = self._near_hazard[:] = False
+        for margin in set(self._hazard_cells.values()):
+            points = [p for p, m in self._hazard_cells.items() if m == margin]
+            self._paint("_hazard", points, margin, True)
+            self._paint("_near_hazard", points, margin + self.hazard_fade, True)
+
     def forget_near(self, x: float, y: float, radius: float) -> None:
         """Drop the low obstacles and bumped spots within radius (m) of (x, y)."""
         if self._low.size == 0:
@@ -198,6 +302,8 @@ class CostMap:
 
     def refresh(self) -> None:
         """Recompute state, clearance and cost around every cell changed since the last refresh."""
+        if self._repaint_hazards:
+            self._paint_hazards_again()
         if self._dirty is None:
             return
         box, self._dirty = self._dirty, None
@@ -263,8 +369,9 @@ class CostMap:
             centers = all_cell_centers(cost.shape, self._first + [e0, f0], self.cell_size)
             outside = (centers[..., 0] < x0) | (centers[..., 0] > x1) | (centers[..., 1] < y0) | (centers[..., 1] > y1)
             cost[outside] += self.outside_cost
-        # keep-out last, so nothing makes it drivable (only escape_cost())
-        cost[self._zone[sl]] = np.inf
+        cost[self._near_hazard[sl]] += self.near_hazard_cost
+        # keep-out and hazards last, so nothing makes it drivable (only escape_cost())
+        cost[self._zone[sl] | self._hazard[sl]] = np.inf
 
         inner = (slice(i0 - e0, i1 - e0), slice(j0 - f0, j1 - f0))
         self._state[i0:i1, j0:j1] = state[inner]
@@ -273,7 +380,7 @@ class CostMap:
 
     # ------------------------------------------------------------------ storage
     _LAYERS = (("_static", GridMap.UNKNOWN), ("_low", False), ("_bumped", np.nan), ("_tall", False),
-               ("_trail", False), ("_here", False), ("_zone", False), ("_state", GridMap.UNKNOWN),
+               ("_trail", False), ("_here", False), ("_zone", False), ("_hazard", False), ("_near_hazard", False), ("_state", GridMap.UNKNOWN),
                ("_clearance", None), ("_cost", np.inf))
 
     def _cover(self, first: np.ndarray, shape) -> None:

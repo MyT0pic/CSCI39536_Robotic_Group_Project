@@ -19,6 +19,13 @@ def unexplored(state: np.ndarray, min_unknown: int = 50) -> np.ndarray:
     return (patches > 0) & (patch_size[patches] >= min_unknown)
 
 
+def fill_small_gaps(state: np.ndarray, fill_gaps: int = 2) -> np.ndarray:
+    """state with the small unknown gaps inside explored space (up to about 2 * fill_gaps cells wide) free."""
+    known = state != GridMap.UNKNOWN
+    gaps = ndimage.binary_closing(known, structure=np.ones((3, 3)), iterations=fill_gaps) & ~known
+    return np.where(gaps, GridMap.FREE, state).astype(state.dtype)
+
+
 def find_frontiers(state: np.ndarray, min_size: int = 8, min_unknown: int = 50, piece: int = 20,
                    wall_margin: int = 3, fill_gaps: int = 2) -> List[np.ndarray]:
     """Free cells touching unexplored space, as one (N, 2) array of cells per frontier piece.
@@ -28,9 +35,7 @@ def find_frontiers(state: np.ndarray, min_size: int = 8, min_unknown: int = 50, 
     don't count (space behind walls). fill_gaps: small unknown gaps inside explored space count as explored.
     """
     if fill_gaps > 0:
-        known = state != GridMap.UNKNOWN
-        gaps = ndimage.binary_closing(known, structure=np.ones((3, 3)), iterations=fill_gaps) & ~known
-        state = np.where(gaps, GridMap.FREE, state).astype(state.dtype)
+        state = fill_small_gaps(state, fill_gaps)
     free = state == GridMap.FREE
     # unknown cells next to an obstacle are just the space behind it
     near_obstacle = state == GridMap.BLOCKED
@@ -123,16 +128,22 @@ class FrontierSelector:
 
     def _exploration_state(self, grid: GridMap, costmap, trail: Sequence[Point]) -> Tuple[np.ndarray, np.ndarray]:
         """Cell states for exploring, and each cell's gain (m2)."""
-        state = costmap.state.copy()
-        # ground only seen from far away counts as unexplored, so the robot goes into each room
-        if grid.closest.shape == state.shape:
-            state[(state == GridMap.FREE) & ~(grid.closest <= self.explore_range)] = GridMap.UNKNOWN
-        # the lidar can't see the ground right around itself: count the trail as explored
-        state[(state == GridMap.UNKNOWN) & near_trail(grid, trail, self.blind_radius)] = GridMap.FREE
+        state = self.exploration_state(grid, costmap.state, trail)
         n = 2 * int(round(self.gain_radius / grid.cell_size)) + 1
         share = ndimage.uniform_filter(unexplored(state).astype(float), size=n, mode="constant")
         gain = share * (n * grid.cell_size) ** 2
         return state, gain
+
+    @classmethod
+    def exploration_state(cls, grid: GridMap, state: np.ndarray, trail: Sequence[Point]) -> np.ndarray:
+        """Cell states for exploring, from the cost map's: what counts as explored and what doesn't."""
+        state = state.copy()
+        # ground only seen from far away counts as unexplored, so the robot goes into each room
+        if grid.closest.shape == state.shape:
+            state[(state == GridMap.FREE) & ~(grid.closest <= cls.explore_range)] = GridMap.UNKNOWN
+        # the lidar can't see the ground right around itself: count the trail as explored
+        state[(state == GridMap.UNKNOWN) & near_trail(grid, trail, cls.blind_radius)] = GridMap.FREE
+        return state
 
     def _candidates(self, pose: Pose, grid: GridMap, state: np.ndarray, gain: np.ndarray, near_cost: np.ndarray,
                     goal: Optional[Point]) -> List[Candidate]:

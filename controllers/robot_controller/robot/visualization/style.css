@@ -1,0 +1,173 @@
+:root {
+  --ink: #191919;
+  --muted: #666;
+  --line: #e2e2e0;
+  --page: #f9f9f9;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  font: 14px/1.45 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+}
+
+/* the map */
+main {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+
+#map {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+#map.dragging {
+  cursor: grabbing;
+}
+
+#recenter {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  padding: 6px 14px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid #c2c2c2;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+#recenter:hover {
+  background: #f0f0ee;
+}
+
+/* the side panel */
+aside {
+  width: 320px;
+  flex: none;
+  overflow-y: auto;
+  padding: 20px;
+  background: #fff;
+  border-left: 1px solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+h2 {
+  margin: 22px 0 8px;
+  font-size: 14px;
+}
+
+#numbers {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#camera {
+  width: 100%;
+  margin-top: 16px;
+  border-radius: 6px;
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+li,
+label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+}
+
+li span,
+label span {
+  flex: 1;
+}
+
+li small {
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+label {
+  cursor: pointer;
+}
+
+label input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.swatch {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+#legend i {
+  width: 18px;
+  height: 14px;
+  margin: 0 2px;
+  flex: none;
+  border: 1px solid #999;
+  border-radius: 2px;
+}
+
+.wall {
+  background: #2b2b2b;
+}
+
+.rubble {
+  background: #a67c4e;
+}
+
+.explored {
+  background: #fff;
+}
+
+.unexplored {
+  background: #a9aeb4;
+}
+
+@media (max-width: 760px) {
+  body {
+    flex-direction: column;
+  }
+
+  main {
+    min-height: 55vh;
+  }
+
+  aside {
+    width: auto;
+    flex: 1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}

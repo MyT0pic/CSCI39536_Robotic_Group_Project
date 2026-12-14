@@ -211,8 +211,10 @@ class Recovery:
         self.ladder.pause(time)
 
     def _clear_behind(self, pose: Pose) -> bool:
-        """Whether nothing tall is right behind the robot (otherwise it waits instead of reversing)."""
+        """Whether nothing tall and no hazard is right behind the robot (otherwise it waits instead of reversing)."""
         world = self.height_map.obstacles(min_rise=self.costmap.tall_height)
+        if not self.costmap.in_hazard(pose.x, pose.y):
+            world = np.vstack([world, self.costmap.hazard_points()])
         if len(world) == 0:
             return True
         p = to_robot(pose, world)
