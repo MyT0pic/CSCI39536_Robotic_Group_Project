@@ -36,6 +36,7 @@ TexturedBackground {
 TexturedBackgroundLight {
   texture "noon_cloudy_countryside"
   luminosity 0.8
+  castShadows FALSE
 }
 Solid {
   translation -13 -9 0
